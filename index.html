@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>品質中心 日常統計</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <style>
 :root {
   --bg: #fafafa;
@@ -218,7 +219,7 @@ html, body {
 .list-item .title-line { font-weight: 600; color: var(--text); font-size: 13px; margin-bottom: 2px; }
 .list-item .meta { font-size: 12px; color: var(--text-2); }
 .list-item .meta-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
-.list-item .actions { display: flex; gap: 4px; }
+.list-item .actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 
 .filter-bar {
   display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
@@ -402,6 +403,204 @@ const STAFF = [
   { empId: "100834", name: "陳碧珠", dept: "兼任", role: "助理", access: "leave-only" },
 ];
 const EMAIL_DOMAIN = "gqc.local"; // 僅 Firebase 內部用，非真實 email
+
+// ============ LIFF 設定與通知 ============
+const LIFF_ID = "2013359355-M5FgH24V";
+const SITE_URL = "https://a0922019118-code.github.io/gqc-stats/";
+// false = 從群組內開啟時自動 sendMessages 直接發到該群組；true = 每次都彈出選單讓人挑群組
+const ALWAYS_PICK_GROUP = false;
+
+let _liffReady = false;
+let _liffInitPromise = null;
+
+function getAppUrl() {
+  return LIFF_ID ? `https://liff.line.me/${LIFF_ID}` : SITE_URL;
+}
+
+function initLiff() {
+  if (_liffReady) return Promise.resolve(true);
+  if (_liffInitPromise) return _liffInitPromise;
+  _liffInitPromise = (async () => {
+    if (!window.liff || !LIFF_ID) {
+      console.warn("[LIFF] 尚未填入 LIFF_ID 或 SDK 未載入");
+      _liffInitPromise = null;
+      return false;
+    }
+    try {
+      await liff.init({ liffId: LIFF_ID });
+      _liffReady = true;
+      return true;
+    } catch (e) {
+      console.error("[LIFF] init failed:", e);
+      _liffInitPromise = null;
+      return false;
+    }
+  })();
+  return _liffInitPromise;
+}
+
+function buildLeaveLineText(data) {
+  const timeTxt = (data.period === "指定時段" && data.startTime)
+    ? `${data.period}（${data.startTime}-${data.endTime}）` : data.period;
+  const dateTxt = data.endDate && data.endDate !== data.startDate
+    ? `${data.startDate} ~ ${data.endDate}` : data.startDate;
+  return (
+    `🚨 臨時請假通報\n` +
+    `${data.person}（${data.department}）\n` +
+    `${dateTxt}・${timeTxt}・${data.leaveType}\n` +
+    (data.reason ? `事由：${data.reason}\n` : "") +
+    `🔗 ${getAppUrl()}`
+  );
+}
+
+function buildOutingLineText(data) {
+  const timeTxt = data.startTime ? `${data.startTime}${data.endTime ? "-" + data.endTime : ""}` : "";
+  return (
+    `🚶 外出通報\n` +
+    `${data.person}（${data.department}）\n` +
+    `${data.date}${timeTxt ? " " + timeTxt : ""}\n` +
+    (data.location ? `📍 ${data.location}\n` : "") +
+    (data.reason ? `事由：${data.reason}\n` : "") +
+    `🔗 ${getAppUrl()}`
+  );
+}
+
+function buildLineFlexMessage(text) {
+  const raw = (text || "").trim();
+  const urlMatch = raw.match(/🔗\s*(https?:\/\/[^\s]+)/);
+  const cleanText = (urlMatch ? raw.replace(/\n?🔗\s*https?:\/\/[^\s]+/, "") : raw).trim() || "GQC日常統計系統通知";
+  const btnUrl = getAppUrl();
+  const titleLine = (cleanText.split("\n")[0] || "GQC日常統計系統通知").slice(0, 120);
+  return {
+    type: "flex",
+    altText: titleLine,
+    contents: {
+      type: "bubble",
+      body: {
+        type: "box",
+        layout: "vertical",
+        contents: [{ type: "text", text: cleanText, wrap: true, size: "sm", color: "#111827" }],
+      },
+      footer: {
+        type: "box",
+        layout: "vertical",
+        contents: [
+          {
+            type: "button",
+            style: "primary",
+            color: "#0f766e",
+            height: "sm",
+            action: { type: "uri", label: "進入GQC日常統計系統", uri: btnUrl },
+          },
+        ],
+      },
+    },
+  };
+}
+
+function fallbackCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+    toast("已複製，可直接貼到 LINE 群組");
+  } catch (e) {
+    toast("複製失敗，請手動選取複製");
+  }
+  ta.remove();
+}
+
+function copyText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => toast("已複製，可直接貼到 LINE 群組"))
+      .catch(() => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
+}
+
+async function notifyLineViaLiff(text) {
+  await initLiff();
+  // 若從 LINE 群組 / 多人聊天室開啟且權限可用，直接以本人身分送出
+  if (_liffReady && !ALWAYS_PICK_GROUP && liff.isInClient()) {
+    const ctx = liff.getContext();
+    const inGroup = ctx && (ctx.type === "group" || ctx.type === "room");
+    if (inGroup && liff.isApiAvailable("sendMessages")) {
+      try {
+        await liff.sendMessages([buildLineFlexMessage(text)]);
+        toast("已登記並直接傳送到本群組");
+        return;
+      } catch (e) {
+        console.warn("[LIFF] sendMessages failed, fallback to picker:", e);
+      }
+    }
+  }
+  // 其餘情況（外部瀏覽器、1對1聊天室、自動傳送失敗、或設為每次必選）→ 彈出傳送選單
+  openLineShareModal(text);
+}
+
+function openLineShareModal(text) {
+  const old = document.getElementById("liff-share-overlay");
+  if (old) old.remove();
+
+  const overlay = el("div", {
+    id: "liff-share-overlay",
+    class: "identity-overlay",
+    onclick: (e) => { if (e.target === overlay) overlay.remove(); },
+  });
+
+  const handleShare = async () => {
+    const ok = await initLiff();
+    if (!ok) {
+      toast("LIFF 尚未就緒，請先點「複製文字」");
+      return;
+    }
+    if (!liff.isLoggedIn()) {
+      // 外部瀏覽器首次登入會跳轉回來，回來後可點列表上的「傳 LINE」補傳
+      liff.login({ redirectUri: window.location.href });
+      return;
+    }
+    if (!liff.isApiAvailable("shareTargetPicker")) {
+      toast("目前環境不支援選擇群組（請確認後台已開啟 Share target picker）");
+      return;
+    }
+    try {
+      const res = await liff.shareTargetPicker([buildLineFlexMessage(text)]);
+      if (res) {
+        overlay.remove();
+        toast("已傳送到 LINE 群組");
+      } else {
+        toast("已取消傳送（可點列表上的「傳 LINE」補傳）");
+      }
+    } catch (e) {
+      console.error("[LIFF] shareTargetPicker error:", e);
+      toast("傳送失敗：" + (e.message || "請改用複製文字"));
+    }
+  };
+
+  const preview = el("pre", {
+    style: "white-space:pre-wrap;background:var(--surface-2);padding:10px;border-radius:6px;font-size:12px;margin:0 0 12px;font-family:inherit;color:var(--text);",
+  }, text);
+
+  const box = el("div", { class: "identity-box", style: "max-width:440px;" }, [
+    el("h2", { style: "font-size:16px;margin-bottom:6px;" }, "傳送到 LINE 群組"),
+    el("p", { style: "font-size:12px;margin-bottom:10px;" }, "資料已儲存。請點擊下方按鈕以你的 LINE 帳號發出通報（不扣官方帳號額度）："),
+    preview,
+    el("div", { style: "display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;" }, [
+      el("button", { class: "btn", onclick: () => overlay.remove() }, "略過"),
+      el("button", { class: "btn", onclick: () => copyText(text) }, "複製文字"),
+      el("button", { class: "btn btn-primary", onclick: handleShare }, "選擇 LINE 群組傳送"),
+    ]),
+  ]);
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+}
+
 function staffByEmpId(id) {
   if (!id) return null;
   return STAFF.find(s => s.empId === String(id).trim());
@@ -577,7 +776,7 @@ function subscribeCollections() {
   }, 10000);
 }
 async function saveDoc(col, data) {
-  if (!state.db) return;
+  if (!state.db) return false;
   const id = data.id || newId(col);
   const payload = { ...data, id };
   if (!payload.createdAt) payload.createdAt = new Date().toISOString();
@@ -585,8 +784,10 @@ async function saveDoc(col, data) {
   try {
     await state.db.collection(col).doc(id).set(payload);
     toast(data.id ? "已更新" : "已登記");
+    return true;
   } catch (e) {
     toast("儲存失敗：" + (e.message || ""));
+    return false;
   }
 }
 async function deleteDoc(col, id) {
@@ -737,104 +938,8 @@ function openChangePassword() {
 }
 
 // ============ 主渲染 ============
-// ============ 每日自動推播 LINE ============
-async function maybeDailyPush() {
-  if (!state.db) return;
-  const now = new Date();
-  if (now.getHours() < 6) return;  // 06:00 前不推
-
-  const pad = n => String(n).padStart(2, "0");
-  const todayLocal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-
-  // 檢查今天是否已推
-  const pushDocRef = state.db.collection("_system").doc("dailyPush");
-  let lastPushDate = "";
-  try {
-    const snap = await pushDocRef.get();
-    if (snap.exists) lastPushDate = snap.data().lastPushDate || "";
-  } catch (e) {
-    console.error("[dailyPush] read failed", e);
-    return;
-  }
-  if (lastPushDate === todayLocal) return;
-
-  // 組今日清單
-  const leaves = state.data.leaves.filter(r => r.startDate <= todayLocal && todayLocal <= r.endDate);
-  const outings = state.data.outings.filter(r => r.date === todayLocal);
-  const overtime = state.data.overtime.filter(r => r.date === todayLocal);
-
-  // 三個都沒有就不推（不卡位，留給之後有人登記時再觸發）
-  if (leaves.length + outings.length + overtime.length === 0) return;
-
-  // 卡位：先寫「今天推過」避免重複
-  try {
-    await pushDocRef.set({
-      lastPushDate: todayLocal,
-      pushedAt: now.toISOString(),
-      pushedBy: state.user.name,
-    });
-  } catch (e) {
-    console.error("[dailyPush] mark failed", e);
-    return;
-  }
-
-  // 組訊息
-  const weekDay = ["日","一","二","三","四","五","六"][now.getDay()];
-  const mmdd = todayLocal.slice(5);
-  const lines = [`☀️ ${mmdd} (${weekDay}) 今日狀態`, "─────────────"];
-
-  if (leaves.length > 0) {
-    lines.push("【請假】");
-    leaves.forEach(r => {
-      const periodTxt = (r.period === "指定時段" && r.startTime)
-        ? `${r.startTime}-${r.endTime}`
-        : r.period;
-      lines.push(`• ${r.person}（${r.department}） ${periodTxt} ${r.leaveType}`);
-    });
-    lines.push("");
-  }
-
-  if (outings.length > 0) {
-    lines.push("【外出】");
-    outings.forEach(r => {
-      const timeTxt = r.startTime ? `${r.startTime}${r.endTime ? "-" + r.endTime : ""}` : "";
-      const loc = r.location ? ` ${r.location}` : "";
-      const reason = r.reason ? `・${r.reason}` : "";
-      lines.push(`• ${r.person}（${r.department}） ${timeTxt}${loc}${reason}`);
-    });
-    lines.push("");
-  }
-
-  if (overtime.length > 0) {
-    lines.push("【加班】");
-    overtime.forEach(r => {
-      lines.push(`• ${r.person}（${r.department}） ${r.startTime}-${r.endTime} (${r.hours}小時)`);
-    });
-  }
-
-  const text = lines.join("\n").trim();
-
-  // 推 LINE
-  try {
-    await fetch("https://broken-cake-01b2.l790128.workers.dev", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
-    console.log("[dailyPush] sent");
-  } catch (e) {
-    console.error("[dailyPush] push failed", e);
-  }
-}
-
 function render() {
   if (!state.user) { renderIdentityPicker(); return; }
-
-  // 資料都 loaded 完畢且今天還沒推過 → 觸發自動推播
-  if (!state._dailyPushChecked && Object.values(state.loaded).every(v => v)) {
-    state._dailyPushChecked = true;
-    maybeDailyPush();
-  }
 
   const app = $("#app");
   app.innerHTML = "";
@@ -1235,30 +1340,16 @@ function leaveForm(existing) {
     if (existing) data.id = existing.id;
     data.person = data.person || state.user.name;
     data.department = staffByName(data.person)?.dept || state.user.dept;
-    await saveDoc("leaves", data);
+    const saved = await saveDoc("leaves", data);
+    if (!saved) return;
 
-    // 若為「新增（非編輯）」且類型是「臨時請假」→ 推播到 LINE 群
-    if (!existing && data.type === "adhoc") {
-      try {
-        const timeTxt = (data.period === "指定時段" && data.startTime)
-          ? `${data.period}（${data.startTime}-${data.endTime}）` : data.period;
-        const dateTxt = data.endDate && data.endDate !== data.startDate
-          ? `${data.startDate} ~ ${data.endDate}` : data.startDate;
-        const lineText =
-          `🚨 臨時請假通報\n` +
-          `${data.person}（${data.department}）\n` +
-          `${dateTxt}・${timeTxt}・${data.leaveType}\n` +
-          (data.reason ? `事由：${data.reason}\n` : "") +
-          `🔗 https://a0922019118-code.github.io/gqc-stats/`;
-        fetch("https://broken-cake-01b2.l790128.workers.dev", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: lineText }),
-        }).then(r => r.json()).then(res => {
-          if (res.ok) toast("已登記並通知 LINE 群");
-          else toast("LINE 通知失敗（資料已存）");
-        }).catch(() => toast("LINE 通知失敗（資料已存）"));
-      } catch (err) { console.error("LINE notify error:", err); }
+    // 新增臨時請假，或從已規劃改為臨時 → 透過 LIFF 通知 LINE 群
+    if (data.type === "adhoc" && (!existing || existing.type !== "adhoc")) {
+      const lineText = buildLeaveLineText(data);
+      e.target.reset();
+      if (existing) { editingLeaveId = null; render(); }
+      await notifyLineViaLiff(lineText);
+      return;
     }
 
     e.target.reset();
@@ -1404,6 +1495,7 @@ function leaveList() {
               ]),
             ]),
             canEdit() ? el("div", { class: "actions" }, [
+              isAdhoc ? el("button", { class: "btn btn-sm", onclick: () => openLineShareModal(buildLeaveLineText(r)), title: "傳送到 LINE 群組" }, "傳 LINE") : null,
               el("button", { class: "btn btn-sm", onclick: () => { editingLeaveId = r.id; render(); } }, "改"),
               canDeleteRecord(r) ? el("button", { class: "btn btn-sm btn-danger", onclick: async () => {
                 if (confirmDel()) await deleteDoc("leaves", r.id);
@@ -1586,27 +1678,15 @@ function outingForm(existing) {
     data.person = data.person || state.user.name;
     data.department = staffByName(data.person)?.dept || state.user.dept;
     if (existing) data.id = existing.id;
-    await saveDoc("outings", data);
+    const saved = await saveDoc("outings", data);
+    if (!saved) return;
 
-    // 新增外出（非編輯、非勾返回）→ 推播到 LINE 群
+    // 新增外出（非編輯、非勾返回）→ 透過 LIFF 通知 LINE 群
     if (!existing && !data.returned) {
-      try {
-        const lineText =
-          `🚶 外出通報\n` +
-          `${data.person}（${data.department}）\n` +
-          `${data.date} ${data.startTime}-${data.endTime}\n` +
-          `📍 ${data.location}\n` +
-          (data.reason ? `事由：${data.reason}\n` : "") +
-          `🔗 https://a0922019118-code.github.io/gqc-stats/`;
-        fetch("https://broken-cake-01b2.l790128.workers.dev", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: lineText }),
-        }).then(r => r.json()).then(res => {
-          if (res.ok) toast("已登記並通知 LINE 群");
-          else toast("LINE 通知失敗（資料已存）");
-        }).catch(() => toast("LINE 通知失敗（資料已存）"));
-      } catch (err) { console.error("LINE notify error:", err); }
+      const lineText = buildOutingLineText(data);
+      e.target.reset();
+      await notifyLineViaLiff(lineText);
+      return;
     }
 
     e.target.reset();
@@ -1706,6 +1786,7 @@ function outingList() {
           ]),
         ]),
         canEdit() ? el("div", { class: "actions" }, [
+          !r.returned ? el("button", { class: "btn btn-sm", onclick: () => openLineShareModal(buildOutingLineText(r)), title: "傳送到 LINE 群組" }, "傳 LINE") : null,
           el("button", { class: "btn btn-sm", onclick: () => { editingOutingId = r.id; render(); } }, "改"),
           canDeleteRecord(r) ? el("button", { class: "btn btn-sm btn-danger", onclick: async () => {
             if (confirmDel()) await deleteDoc("outings", r.id);
@@ -2140,6 +2221,7 @@ function option(value, text, selected) {
 // ============ 啟動 ============
 (async function () {
   render();         // 先畫出登入畫面
+  initLiff();       // 背景初始化 LIFF
   await initDb();   // 連 Firebase，監聽登入狀態；登入後會自動 render
 })();
 </script>
