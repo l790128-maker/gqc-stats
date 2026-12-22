@@ -452,7 +452,15 @@ function getLiffStatusInfo() {
     return { text: `🟡 非群組開啟（${d.ctxType}）｜需選群`, cls: "chip chip-onhold" };
   }
   if (!d.canSend) {
-    return { text: "🟠 缺傳訊權限｜需 chat_message.write", cls: "chip chip-adhoc" };
+    let scopeInfo = "";
+    try {
+      const ctx = liff.getContext();
+      scopeInfo = ctx && Array.isArray(ctx.scope) ? ctx.scope.join(",") : "no-scope";
+    } catch (e) {}
+    return {
+      text: `🟠 缺權限｜ctx=${d.ctxType}｜scope=${scopeInfo}`,
+      cls: "chip chip-adhoc",
+    };
   }
   return { text: "🟡 手動選群模式", cls: "chip chip-onhold" };
 }
