@@ -335,7 +335,6 @@ const fs = getFirestore(app);
 // 把 Firebase API 包成跟原本 Claude db capability 相容的介面
 window._fb = {
   auth, fs,
-  // 第一次登入：若該工號未註冊，自動用工號當密碼 createUser
   async signInByEmpId(empId, password) {
     const email = `${empId}@gqc.local`;
     try {
@@ -343,13 +342,11 @@ window._fb = {
       return { ok: true };
     } catch (e) {
       if (e.code === "auth/user-not-found" || e.code === "auth/invalid-credential" || e.code === "auth/invalid-login-credentials") {
-        // 嘗試建新帳號（只在密碼 == 工號 時）
         if (password === empId) {
           try {
             await createUserWithEmailAndPassword(auth, email, empId);
             return { ok: true, created: true };
           } catch (e2) {
-            // 若 createUser 失敗（例如帳號其實存在但密碼錯），再試一次登入
             try {
               await signInWithEmailAndPassword(auth, email, password);
               return { ok: true };
@@ -402,14 +399,12 @@ const STAFF = [
   { empId: "101824", name: "楊鎮遠", dept: "DQA", role: "同仁", access: "all" },
   { empId: "100834", name: "陳碧珠", dept: "兼任", role: "助理", access: "leave-only" },
 ];
-const EMAIL_DOMAIN = "gqc.local"; // 僅 Firebase 內部用，非真實 email
+const EMAIL_DOMAIN = "gqc.local";
 
 // ============ LIFF 設定與通知 ============
 const LIFF_ID = "2013359355-M5FgH24V";
 const SITE_URL = "https://l790128-maker.github.io/gqc-stats/";
-// false = 從群組內開啟時自動 sendMessages 直接傳回該群組；true = 每次都彈出選單讓人挑群組
 const ALWAYS_PICK_GROUP = false;
-// true = 自動傳回群組成功後約 0.8 秒自動關閉 LIFF 視窗回到群組畫面
 const AUTO_CLOSE_AFTER_SEND = true;
 
 let _liffReady = false;
@@ -435,6 +430,7 @@ function updateLiffDiag() {
   _liffDiag = { ..._liffDiag, inClient, ctxType, canSend };
   return _liffDiag;
 }
+
 function hasChatWriteScope() {
   if (!_liffReady || !window.liff) return false;
   try {
@@ -445,7 +441,7 @@ function hasChatWriteScope() {
   } catch (e) {}
   return false;
 }
-  
+
 function getLiffStatusInfo() {
   if (!_liffReady) {
     return { text: _liffLastError ? `LIFF 初始化失敗` : "LIFF 連線中…", cls: "chip" };
@@ -468,6 +464,7 @@ function getLiffStatusInfo() {
   }
   return { text: "🟡 手動選群模式", cls: "chip chip-onhold" };
 }
+
 function updateLiffStatusBadge() {
   const badge = document.getElementById("liff-status-badge");
   if (!badge) return;
@@ -609,7 +606,6 @@ async function notifyLineViaLiff(text) {
   const reason = getAutoSendBlockReason();
 
   if (!reason) {
-    // 1. 優先送出 Flex 按鈕卡片
     try {
       await liff.sendMessages([buildLineFlexMessage(text)]);
       _liffDiag.lastSendErr = "";
@@ -622,7 +618,6 @@ async function notifyLineViaLiff(text) {
       const flexMsg = (flexErr && flexErr.message) ? flexErr.message : String(flexErr);
       console.warn("[LIFF] Flex sendMessages failed, retry plain text:", flexErr);
 
-      // 2. Flex 失敗時自動改用純文字重試一次
       try {
         await liff.sendMessages([{ type: "text", text }]);
         _liffDiag.lastSendErr = "";
@@ -641,7 +636,6 @@ async function notifyLineViaLiff(text) {
     }
   }
 
-  // 無法自動直傳 → 彈出選群視窗並顯示原因
   _liffDiag.lastSendErr = reason;
   openLineShareModal(text, reason);
   return false;
@@ -677,7 +671,6 @@ function openLineShareModal(text, diagNote) {
       return;
     }
     if (!liff.isLoggedIn()) {
-      // 固定回跳 SITE_URL，避免帶參數或不同路徑造成 400 Bad Request
       liff.login({ redirectUri: SITE_URL });
       return;
     }
@@ -763,7 +756,7 @@ const TASK_STATUS = [
 
 // ============ 狀態 ============
 let state = {
-  user: null,            // 當前使用者 (STAFF 中的一項)
+  user: null,
   tab: "dashboard",
   db: null,
   data: {
@@ -857,7 +850,6 @@ async function initDb() {
     await new Promise(res => window.addEventListener("fb-ready", res, { once: true }));
   }
   state.db = window._fb;
-  // 監聽登入狀態
   window._fb.onAuthChange((user) => {
     if (!user) {
       state.user = null;
@@ -965,7 +957,6 @@ async function doLogin(empId, password) {
   const staff = staffByEmpId(empId);
   if (!staff) { toast("工號不在名單內"); return; }
   if (password.length < 6) {
-    // Firebase 密碼至少 6 碼；若預設工號是 6 碼以上，第一次用工號當密碼 OK
     toast("密碼至少 6 碼");
     return;
   }
@@ -1079,7 +1070,6 @@ function render() {
   const app = $("#app");
   app.innerHTML = "";
 
-  // Header
   const liffInfo = getLiffStatusInfo();
   const header = el("div", { class: "header" }, [
     el("div", { class: "title" }, [
@@ -1097,7 +1087,6 @@ function render() {
   ]);
   app.appendChild(header);
 
-  // Tabs
   const tabs = tabsForUser();
   const tabBar = el("div", { class: "tabs" },
     tabs.map(t => el("button", {
@@ -1107,7 +1096,6 @@ function render() {
   );
   app.appendChild(tabBar);
 
-  // Content
   const content = el("div", { class: "content" });
   app.appendChild(content);
 
@@ -1144,7 +1132,6 @@ function canDeleteRecord(r) {
   if (!canEdit()) return false;
   return r.createdBy === state.user.name;
 }
-// ====== 多人事項 helpers ======
 function taskAssignees(r) {
   if (Array.isArray(r.persons) && r.persons.length) return r.persons;
   if (r.person) return [r.person];
@@ -1167,12 +1154,10 @@ function taskProgress(r) {
   const done = taskCompletedBy(r).filter(n => assignees.includes(n)).length;
   return { total, done };
 }
-// 事項的「改」只允許負責人之一或交辦人
 function canEditTask(r) {
   if (!canEdit()) return false;
   return isMyTask(r) || r.createdBy === state.user.name;
 }
-// 我標記自己做完了
 async function markMyDone(r) {
   const name = state.user.name;
   const completedBy = [...taskCompletedBy(r)];
@@ -1186,7 +1171,6 @@ async function markMyDone(r) {
     status: allDone ? "completed" : r.status,
   });
 }
-// 取消「我做完了」
 async function unmarkMyDone(r) {
   const name = state.user.name;
   const completedBy = taskCompletedBy(r).filter(n => n !== name);
@@ -1204,7 +1188,6 @@ function renderDashboard(root) {
   const mStr = tomorrow();
   const thisMonth = ymStr(new Date());
 
-  // 今日臨時請假 (警示)
   const adhocToday = state.data.leaves.filter(r =>
     r.type === "adhoc" && inRange(tStr, r.startDate, r.endDate)
   );
@@ -1220,7 +1203,6 @@ function renderDashboard(root) {
     });
   }
 
-  // Summary 數字
   const todayLeavePeople = new Set(state.data.leaves.filter(r =>
     inRange(tStr, r.startDate, r.endDate)
   ).map(r => r.person)).size;
@@ -1255,7 +1237,6 @@ function renderDashboard(root) {
   ]);
   root.appendChild(summary);
 
-  // 兩欄：今日 / 明日
   const twoCol = el("div", { class: "grid grid-2" });
   twoCol.appendChild(dayCard("今日", tStr));
   twoCol.appendChild(dayCard("明日", mStr));
@@ -1263,7 +1244,6 @@ function renderDashboard(root) {
 
   if (state.user.access === "leave-only") return;
 
-  // 本月費用概況
   const expenseCard = el("div", { class: "card" }, [
     el("h3", {}, [
       "本月費用執行",
@@ -1277,14 +1257,12 @@ function renderDashboard(root) {
   ]);
   root.appendChild(expenseCard);
 
-  // 本月加班排行
   const otByPerson = {};
   state.data.overtime.filter(r => isDateInMonth(r.date, thisMonth)).forEach(r => {
     otByPerson[r.person] = (otByPerson[r.person] || 0) + (Number(r.hours) || 0);
   });
   const otRank = Object.entries(otByPerson).sort((a, b) => b[1] - a[1]);
 
-  // 待追蹤清單：協理/副理看全團隊，其他人只看自己交辦的
   const isManager = state.user.role === "副理" || state.user.role === "協理";
   const myFollowups = state.data.tasks
     .filter(r => r.status !== "completed"
@@ -1295,7 +1273,6 @@ function renderDashboard(root) {
       const order = { "overdue": 0, "due-soon": 1, "follow-up": 2 };
       return (order[ra] ?? 9) - (order[rb] ?? 9);
     });
-  // 我負責的（未完成、且我還沒標記完成）
   const myOwn = state.data.tasks
     .filter(r => r.status !== "completed" && isMyTask(r) && !isCompletedByMe(r))
     .sort((a, b) => (a.dueDate || "9999") > (b.dueDate || "9999") ? 1 : -1)
@@ -1482,7 +1459,6 @@ function leaveForm(existing) {
     const saved = await saveDoc("leaves", data);
     if (!saved) return;
 
-    // 新增臨時請假，或從已規劃改為臨時 → 透過 LIFF 自動傳回 LINE 群
     if (data.type === "adhoc" && (!existing || existing.type !== "adhoc")) {
       const lineText = buildLeaveLineText(data);
       e.target.reset();
@@ -1573,9 +1549,6 @@ function leaveSummary() {
 }
 function leaveDaysInMonth(r, month) {
   let s = r.startDate, e = r.endDate || r.startDate;
-  if (!s || !s.startsWith(month.slice(0, 4))) {
-    // allow cross-year slim check
-  }
   const monthStart = month + "-01";
   const [y, m] = month.split("-").map(Number);
   const monthEnd = new Date(y, m, 0).toISOString().slice(0, 10);
@@ -1820,7 +1793,6 @@ function outingForm(existing) {
     const saved = await saveDoc("outings", data);
     if (!saved) return;
 
-    // 新增外出（非編輯、非勾返回）→ 透過 LIFF 自動傳回 LINE 群
     if (!existing && !data.returned) {
       const lineText = buildOutingLineText(data);
       e.target.reset();
@@ -2082,7 +2054,6 @@ function taskForm(existing) {
 
   const teamMembers = STAFF.filter(s => s.access === "all");
 
-  // 複選 checkbox 區塊
   const chkWrap = el("div", { id: "task-persons-wrap", style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px;padding:8px;background:var(--surface-2);border-radius:var(--radius-sm);" });
   teamMembers.forEach(s => {
     const chk = el("label", {
@@ -2118,17 +2089,15 @@ function taskForm(existing) {
     const persons = fd.getAll("persons");
     if (persons.length === 0) { toast("請至少選一個負責人"); return; }
     if (data.dueDate && data.startDate && data.dueDate < data.startDate) { toast("到期日要在開始日之後"); return; }
-    // 部門
     const depts = [...new Set(persons.map(n => staffByName(n)?.dept).filter(Boolean))];
     data.department = depts.length === 1 ? depts[0] : "跨部門";
     data.persons = persons;
-    data.person = persons[0]; // 相容舊欄位（看板/CSV 用）
+    data.person = persons[0];
     data.lastTouched = new Date().toISOString();
     if (existing) {
       data.id = existing.id;
       if (existing.createdBy) data.createdBy = existing.createdBy;
       if (existing.createdAt) data.createdAt = existing.createdAt;
-      // 保留已完成清單，但剔除不在 persons 中的
       if (existing.completedBy) {
         data.completedBy = existing.completedBy.filter(n => persons.includes(n));
       }
@@ -2171,9 +2140,7 @@ function taskForm(existing) {
   ]);
 }
 
-// 事項「追進度」：自製小彈窗輸入（Artifact 沙箱擋 prompt）
 function bumpTask(r) {
-  // 若已有彈窗先清掉
   const old = document.getElementById("bump-overlay");
   if (old) old.remove();
 
@@ -2214,7 +2181,6 @@ function bumpTask(r) {
   setTimeout(() => ta.focus(), 50);
 }
 
-// 事項狀態判斷：回傳 { kind, label, cls } 或 null
 function taskReminder(r) {
   if (r.status === "completed") return null;
   const t = today();
@@ -2224,7 +2190,6 @@ function taskReminder(r) {
     if (diff <= 7) return { kind: "due-soon", label: "本週到期", cls: "chip-adhoc" };
     return null;
   }
-  // 沒壓到期日 → 看 5 天週期
   const last = r.lastTouched || r.createdAt;
   if (!last) return null;
   const days = (Date.now() - new Date(last).getTime()) / 86400000;
@@ -2273,7 +2238,6 @@ function taskList() {
       download(`事項_${today()}.csv`, toCSV(state.data.tasks, cols));
     } }, "匯出 CSV"),
   ]);
-  const t = today();
   const rows = state.data.tasks
     .filter(r => !taskFilter.dept || r.department === taskFilter.dept)
     .filter(r => !taskFilter.person || taskAssignees(r).includes(taskFilter.person))
@@ -2299,7 +2263,6 @@ function taskList() {
       const personLine = isMulti
         ? `負責：${assignees.length} 人（${prog.done}/${prog.total} 完成）`
         : "負責：" + (assignees[0] || "");
-      // 展開每人狀態
       const perPersonList = isMulti ? el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;" },
         assignees.map(n => {
           const done = taskCompletedBy(r).includes(n) || r.status === "completed";
@@ -2327,10 +2290,8 @@ function taskList() {
           ]),
         ]),
         canEdit() ? el("div", { class: "actions" }, [
-          // 我是負責人之一、尚未標記完成 → 「我做完了」
           (isMyTask(r) && !isCompletedByMe(r) && r.status !== "completed")
             ? el("button", { class: "btn btn-sm btn-primary", onclick: () => markMyDone(r), title: "標記自己已完成" }, "✅ 我做完了") : null,
-          // 我已標記但想取消
           (isMyTask(r) && isCompletedByMe(r) && r.status !== "completed")
             ? el("button", { class: "btn btn-sm", onclick: () => unmarkMyDone(r), title: "取消我的完成標記" }, "↺ 取消完成") : null,
           r.status !== "completed" ? el("button", { class: "btn btn-sm", onclick: () => bumpTask(r), title: "追進度 / 重設追蹤時間" }, "追") : null,
@@ -2359,9 +2320,9 @@ function option(value, text, selected) {
 
 // ============ 啟動 ============
 (async function () {
-  render();         // 先畫出登入畫面
-  initLiff();       // 背景初始化 LIFF
-  await initDb();   // 連 Firebase，監聽登入狀態；登入後會自動 render
+  render();
+  initLiff();
+  await initDb();
 })();
 </script>
 </body>
