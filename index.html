@@ -407,14 +407,62 @@ const EMAIL_DOMAIN = "gqc.local"; // 僅 Firebase 內部用，非真實 email
 // ============ LIFF 設定與通知 ============
 const LIFF_ID = "2013359355-M5FgH24V";
 const SITE_URL = "https://l790128-maker.github.io/gqc-stats/";
-// false = 從群組內開啟時自動 sendMessages 直接發到該群組；true = 每次都彈出選單讓人挑群組
+// false = 從群組內開啟時自動 sendMessages 直接傳回該群組；true = 每次都彈出選單讓人挑群組
 const ALWAYS_PICK_GROUP = false;
+// true = 自動傳回群組成功後約 0.8 秒自動關閉 LIFF 視窗回到群組畫面
+const AUTO_CLOSE_AFTER_SEND = true;
 
 let _liffReady = false;
 let _liffInitPromise = null;
+let _liffLastError = "";
+let _liffDiag = { inClient: false, ctxType: "unknown", canSend: false, lastSendErr: "" };
 
 function getAppUrl() {
   return LIFF_ID ? `https://liff.line.me/${LIFF_ID}` : SITE_URL;
+}
+
+function updateLiffDiag() {
+  if (!_liffReady || !window.liff) return _liffDiag;
+  let inClient = false;
+  let ctxType = "none";
+  let canSend = false;
+  try { inClient = !!liff.isInClient(); } catch (e) {}
+  try {
+    const ctx = liff.getContext();
+    ctxType = (ctx && ctx.type) ? ctx.type : "none";
+  } catch (e) {}
+  try { canSend = !!liff.isApiAvailable("sendMessages"); } catch (e) {}
+  _liffDiag = { ..._liffDiag, inClient, ctxType, canSend };
+  return _liffDiag;
+}
+
+function getLiffStatusInfo() {
+  if (!_liffReady) {
+    return { text: _liffLastError ? `LIFF 初始化失敗` : "LIFF 連線中…", cls: "chip" };
+  }
+  const d = updateLiffDiag();
+  const inGroup = d.ctxType === "group" || d.ctxType === "room";
+  if (d.inClient && inGroup && d.canSend && !ALWAYS_PICK_GROUP) {
+    return { text: "🟢 群組連線｜送出自動傳回", cls: "chip chip-completed" };
+  }
+  if (!d.inClient) {
+    return { text: "🟡 外部瀏覽器｜送出需選群", cls: "chip chip-onhold" };
+  }
+  if (!inGroup) {
+    return { text: `🟡 非群組開啟（${d.ctxType}）｜需選群`, cls: "chip chip-onhold" };
+  }
+  if (!d.canSend) {
+    return { text: "🟠 缺傳訊權限｜需 chat_message.write", cls: "chip chip-adhoc" };
+  }
+  return { text: "🟡 手動選群模式", cls: "chip chip-onhold" };
+}
+
+function updateLiffStatusBadge() {
+  const badge = document.getElementById("liff-status-badge");
+  if (!badge) return;
+  const info = getLiffStatusInfo();
+  badge.className = info.cls;
+  badge.textContent = info.text;
 }
 
 function initLiff() {
@@ -422,21 +470,42 @@ function initLiff() {
   if (_liffInitPromise) return _liffInitPromise;
   _liffInitPromise = (async () => {
     if (!window.liff || !LIFF_ID) {
-      console.warn("[LIFF] 尚未填入 LIFF_ID 或 SDK 未載入");
+      _liffLastError = "SDK 未載入或 LIFF_ID 空白";
+      console.warn("[LIFF]", _liffLastError);
       _liffInitPromise = null;
+      updateLiffStatusBadge();
       return false;
     }
     try {
       await liff.init({ liffId: LIFF_ID });
       _liffReady = true;
+      _liffLastError = "";
+      updateLiffDiag();
+      updateLiffStatusBadge();
       return true;
     } catch (e) {
+      _liffLastError = (e && e.message) ? e.message : String(e);
       console.error("[LIFF] init failed:", e);
       _liffInitPromise = null;
+      updateLiffStatusBadge();
       return false;
     }
   })();
   return _liffInitPromise;
+}
+
+function getAutoSendBlockReason() {
+  if (!_liffReady) return `LIFF 尚未就緒（${_liffLastError || "SDK 未初始化"}）`;
+  if (ALWAYS_PICK_GROUP) return "目前已設為 ALWAYS_PICK_GROUP = true（手動選群）";
+  const d = updateLiffDiag();
+  if (!d.inClient) return "目前不是在 LINE App 內開啟（請改從群組點擊 LIFF 連結）";
+  if (d.ctxType !== "group" && d.ctxType !== "room") {
+    return `開啟來源不是群組（偵測為 ${d.ctxType}，請從群組聊天室點擊 LIFF 連結）`;
+  }
+  if (!d.canSend) {
+    return "缺少 sendMessages 權限（請確認後台 Scopes 已勾選 chat_message.write 並重新授權）";
+  }
+  return "";
 }
 
 function buildLeaveLineText(data) {
@@ -526,25 +595,61 @@ function copyText(text) {
 
 async function notifyLineViaLiff(text) {
   await initLiff();
-  // 若從 LINE 群組 / 多人聊天室開啟且權限可用，直接以本人身分送出
-  if (_liffReady && !ALWAYS_PICK_GROUP && liff.isInClient()) {
-    const ctx = liff.getContext();
-    const inGroup = ctx && (ctx.type === "group" || ctx.type === "room");
-    if (inGroup && liff.isApiAvailable("sendMessages")) {
+  const reason = getAutoSendBlockReason();
+
+  if (!reason) {
+    // 1. 優先送出 Flex 按鈕卡片
+    try {
+      await liff.sendMessages([buildLineFlexMessage(text)]);
+      _liffDiag.lastSendErr = "";
+      toast("已登記並自動傳回本群組");
+      if (AUTO_CLOSE_AFTER_SEND && liff.isInClient()) {
+        setTimeout(() => { try { liff.closeWindow(); } catch (e) {} }, 800);
+      }
+      return true;
+    } catch (flexErr) {
+      const flexMsg = (flexErr && flexErr.message) ? flexErr.message : String(flexErr);
+      console.warn("[LIFF] Flex sendMessages failed, retry plain text:", flexErr);
+
+      // 2. Flex 失敗時自動改用純文字重試一次
       try {
-        await liff.sendMessages([buildLineFlexMessage(text)]);
-        toast("已登記並直接傳送到本群組");
-        return;
-      } catch (e) {
-        console.warn("[LIFF] sendMessages failed, fallback to picker:", e);
+        await liff.sendMessages([{ type: "text", text }]);
+        _liffDiag.lastSendErr = "";
+        toast("已登記並以純文字自動傳回本群組");
+        if (AUTO_CLOSE_AFTER_SEND && liff.isInClient()) {
+          setTimeout(() => { try { liff.closeWindow(); } catch (e) {} }, 800);
+        }
+        return true;
+      } catch (txtErr) {
+        const txtMsg = (txtErr && txtErr.message) ? txtErr.message : String(txtErr);
+        _liffDiag.lastSendErr = `Flex失敗：${flexMsg}；純文字失敗：${txtMsg}`;
+        console.error("[LIFF] Plain text sendMessages failed:", txtErr);
+        openLineShareModal(text, _liffDiag.lastSendErr);
+        return false;
       }
     }
   }
-  // 其餘情況（外部瀏覽器、1對1聊天室、自動傳送失敗、或設為每次必選）→ 彈出傳送選單
+
+  // 無法自動直傳 → 彈出選群視窗並顯示原因
+  _liffDiag.lastSendErr = reason;
+  openLineShareModal(text, reason);
+  return false;
+}
+
+async function resendLineNotification(text) {
+  await initLiff();
+  if (!getAutoSendBlockReason()) {
+    if (confirm("偵測到目前在 LINE 群組內，要直接自動傳回本群組嗎？\n（按「取消」可改為手動選群或複製文字）")) {
+      await notifyLineViaLiff(text);
+      return;
+    }
+    openLineShareModal(text, "已切換為手動選群或複製文字");
+    return;
+  }
   openLineShareModal(text);
 }
 
-function openLineShareModal(text) {
+function openLineShareModal(text, diagNote) {
   const old = document.getElementById("liff-share-overlay");
   if (old) old.remove();
 
@@ -561,8 +666,8 @@ function openLineShareModal(text) {
       return;
     }
     if (!liff.isLoggedIn()) {
-      // 外部瀏覽器首次登入會跳轉回來，回來後可點列表上的「傳 LINE」補傳
-      liff.login({ redirectUri: window.location.href });
+      // 固定回跳 SITE_URL，避免帶參數或不同路徑造成 400 Bad Request
+      liff.login({ redirectUri: SITE_URL });
       return;
     }
     if (!liff.isApiAvailable("shareTargetPicker")) {
@@ -578,10 +683,28 @@ function openLineShareModal(text) {
         toast("已取消傳送（可點列表上的「傳 LINE」補傳）");
       }
     } catch (e) {
-      console.error("[LIFF] shareTargetPicker error:", e);
-      toast("傳送失敗：" + (e.message || "請改用複製文字"));
+      console.warn("[LIFF] shareTargetPicker Flex failed, retry plain text:", e);
+      try {
+        const res2 = await liff.shareTargetPicker([{ type: "text", text }]);
+        if (res2) {
+          overlay.remove();
+          toast("已以純文字傳送到 LINE 群組");
+        } else {
+          toast("已取消傳送（可點列表上的「傳 LINE」補傳）");
+        }
+      } catch (e2) {
+        console.error("[LIFF] shareTargetPicker error:", e2);
+        toast("傳送失敗：" + (e2.message || "請改用複製文字"));
+      }
     }
   };
+
+  const noteText = diagNote || _liffDiag.lastSendErr || getAutoSendBlockReason();
+  const diagEl = noteText
+    ? el("div", {
+        style: "font-size:11px;color:var(--warn);background:var(--warn-soft);padding:6px 8px;border-radius:6px;margin:0 0 10px;line-height:1.4;",
+      }, `未自動傳回原因：${noteText}`)
+    : null;
 
   const preview = el("pre", {
     style: "white-space:pre-wrap;background:var(--surface-2);padding:10px;border-radius:6px;font-size:12px;margin:0 0 12px;font-family:inherit;color:var(--text);",
@@ -590,6 +713,7 @@ function openLineShareModal(text) {
   const box = el("div", { class: "identity-box", style: "max-width:440px;" }, [
     el("h2", { style: "font-size:16px;margin-bottom:6px;" }, "傳送到 LINE 群組"),
     el("p", { style: "font-size:12px;margin-bottom:10px;" }, "資料已儲存。請點擊下方按鈕以你的 LINE 帳號發出通報（不扣官方帳號額度）："),
+    diagEl,
     preview,
     el("div", { style: "display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;" }, [
       el("button", { class: "btn", onclick: () => overlay.remove() }, "略過"),
@@ -722,7 +846,7 @@ async function initDb() {
     await new Promise(res => window.addEventListener("fb-ready", res, { once: true }));
   }
   state.db = window._fb;
-  // 監聽 Google 登入狀態
+  // 監聽登入狀態
   window._fb.onAuthChange((user) => {
     if (!user) {
       state.user = null;
@@ -945,15 +1069,19 @@ function render() {
   app.innerHTML = "";
 
   // Header
+  const liffInfo = getLiffStatusInfo();
   const header = el("div", { class: "header" }, [
     el("div", { class: "title" }, [
       el("span", { class: "dot" }),
       "品質中心 日常統計",
     ]),
-    el("div", { class: "user-badge" }, [
-      el("span", {}, `${state.user.name}（${state.user.dept}・${state.user.role}）`),
-      el("button", { onclick: openChangePassword, title: "改密碼", style: "margin-left:8px;" }, "改密碼"),
-      el("button", { onclick: signOutUser, title: "登出" }, "登出"),
+    el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" }, [
+      el("span", { id: "liff-status-badge", class: liffInfo.cls, style: "font-size:11px;white-space:nowrap;" }, liffInfo.text),
+      el("div", { class: "user-badge" }, [
+        el("span", {}, `${state.user.name}（${state.user.dept}・${state.user.role}）`),
+        el("button", { onclick: openChangePassword, title: "改密碼", style: "margin-left:8px;" }, "改密碼"),
+        el("button", { onclick: signOutUser, title: "登出" }, "登出"),
+      ]),
     ]),
   ]);
   app.appendChild(header);
@@ -1343,7 +1471,7 @@ function leaveForm(existing) {
     const saved = await saveDoc("leaves", data);
     if (!saved) return;
 
-    // 新增臨時請假，或從已規劃改為臨時 → 透過 LIFF 通知 LINE 群
+    // 新增臨時請假，或從已規劃改為臨時 → 透過 LIFF 自動傳回 LINE 群
     if (data.type === "adhoc" && (!existing || existing.type !== "adhoc")) {
       const lineText = buildLeaveLineText(data);
       e.target.reset();
@@ -1495,7 +1623,7 @@ function leaveList() {
               ]),
             ]),
             canEdit() ? el("div", { class: "actions" }, [
-              isAdhoc ? el("button", { class: "btn btn-sm", onclick: () => openLineShareModal(buildLeaveLineText(r)), title: "傳送到 LINE 群組" }, "傳 LINE") : null,
+              isAdhoc ? el("button", { class: "btn btn-sm", onclick: () => resendLineNotification(buildLeaveLineText(r)), title: "傳送到 LINE 群組" }, "傳 LINE") : null,
               el("button", { class: "btn btn-sm", onclick: () => { editingLeaveId = r.id; render(); } }, "改"),
               canDeleteRecord(r) ? el("button", { class: "btn btn-sm btn-danger", onclick: async () => {
                 if (confirmDel()) await deleteDoc("leaves", r.id);
@@ -1681,7 +1809,7 @@ function outingForm(existing) {
     const saved = await saveDoc("outings", data);
     if (!saved) return;
 
-    // 新增外出（非編輯、非勾返回）→ 透過 LIFF 通知 LINE 群
+    // 新增外出（非編輯、非勾返回）→ 透過 LIFF 自動傳回 LINE 群
     if (!existing && !data.returned) {
       const lineText = buildOutingLineText(data);
       e.target.reset();
@@ -1786,7 +1914,7 @@ function outingList() {
           ]),
         ]),
         canEdit() ? el("div", { class: "actions" }, [
-          !r.returned ? el("button", { class: "btn btn-sm", onclick: () => openLineShareModal(buildOutingLineText(r)), title: "傳送到 LINE 群組" }, "傳 LINE") : null,
+          !r.returned ? el("button", { class: "btn btn-sm", onclick: () => resendLineNotification(buildOutingLineText(r)), title: "傳送到 LINE 群組" }, "傳 LINE") : null,
           el("button", { class: "btn btn-sm", onclick: () => { editingOutingId = r.id; render(); } }, "改"),
           canDeleteRecord(r) ? el("button", { class: "btn btn-sm btn-danger", onclick: async () => {
             if (confirmDel()) await deleteDoc("outings", r.id);
