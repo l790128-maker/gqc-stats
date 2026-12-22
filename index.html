@@ -442,7 +442,9 @@ function getLiffStatusInfo() {
   }
   const d = updateLiffDiag();
   const inGroup = d.ctxType === "group" || d.ctxType === "room";
-  if (d.inClient && inGroup && d.canSend && !ALWAYS_PICK_GROUP) {
+  const hasScope = hasChatWriteScope();
+
+  if (d.inClient && inGroup && (d.canSend || hasScope) && !ALWAYS_PICK_GROUP) {
     return { text: "🟢 群組連線｜送出自動傳回", cls: "chip chip-completed" };
   }
   if (!d.inClient) {
@@ -451,20 +453,11 @@ function getLiffStatusInfo() {
   if (!inGroup) {
     return { text: `🟡 非群組開啟（${d.ctxType}）｜需選群`, cls: "chip chip-onhold" };
   }
-  if (!d.canSend) {
-    let scopeInfo = "";
-    try {
-      const ctx = liff.getContext();
-      scopeInfo = ctx && Array.isArray(ctx.scope) ? ctx.scope.join(",") : "no-scope";
-    } catch (e) {}
-    return {
-      text: `🟠 缺權限｜ctx=${d.ctxType}｜scope=${scopeInfo}`,
-      cls: "chip chip-adhoc",
-    };
+  if (!d.canSend && !hasScope) {
+    return { text: "🟠 缺傳訊權限｜需 chat_message.write", cls: "chip chip-adhoc" };
   }
   return { text: "🟡 手動選群模式", cls: "chip chip-onhold" };
 }
-
 function updateLiffStatusBadge() {
   const badge = document.getElementById("liff-status-badge");
   if (!badge) return;
@@ -510,7 +503,7 @@ function getAutoSendBlockReason() {
   if (d.ctxType !== "group" && d.ctxType !== "room") {
     return `開啟來源不是群組（偵測為 ${d.ctxType}，請從群組聊天室點擊 LIFF 連結）`;
   }
-  if (!d.canSend) {
+  if (!d.canSend && !hasChatWriteScope()) {
     return "缺少 sendMessages 權限（請確認後台 Scopes 已勾選 chat_message.write 並重新授權）";
   }
   return "";
