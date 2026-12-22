@@ -435,7 +435,17 @@ function updateLiffDiag() {
   _liffDiag = { ..._liffDiag, inClient, ctxType, canSend };
   return _liffDiag;
 }
-
+function hasChatWriteScope() {
+  if (!_liffReady || !window.liff) return false;
+  try {
+    const ctx = liff.getContext();
+    if (ctx && Array.isArray(ctx.scope) && ctx.scope.includes("chat_message.write")) {
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+  
 function getLiffStatusInfo() {
   if (!_liffReady) {
     return { text: _liffLastError ? `LIFF 初始化失敗` : "LIFF 連線中…", cls: "chip" };
